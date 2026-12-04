@@ -4,16 +4,42 @@ namespace App\Services\Fuzzy;
 
 class MamdaniInference
 {
+    private const OUTPUT_MEMBERSHIP_FUNCTIONS = [
+        'label' => 'Persentase Diskon',
+        'unit' => '%',
+        'domain' => [0, 50],
+        'sets' => [
+            'rendah' => ['type' => 'trapezoid', 'parameters' => [0, 0, 10, 20]],
+            'sedang' => ['type' => 'triangle', 'parameters' => [15, 25, 35]],
+            'tinggi' => ['type' => 'trapezoid', 'parameters' => [30, 40, 50, 50]],
+        ],
+    ];
+
+    /**
+     * @return array{inputs: array<string, array{label: string, input: string, unit: string, domain: array{int, int}, sets: array<string, array{type: string, parameters: list<int>}>}>, output: array{label: string, unit: string, domain: array{int, int}, sets: array<string, array{type: string, parameters: list<int>}>}}
+     */
+    public static function getMembershipFunctions(): array
+    {
+        return [
+            'inputs' => Fuzzification::getMembershipFunctions(),
+            'output' => self::OUTPUT_MEMBERSHIP_FUNCTIONS,
+        ];
+    }
+
     /**
      * Fungsi keanggotaan variabel output Diskon (Domain: 0% - 50%).
      */
     public static function getDiscountMembership(float $z, string $category): float
     {
-        return match ($category) {
-            'rendah' => MembershipFunction::trapezoid($z, 0, 0, 10, 20),
-            'sedang' => MembershipFunction::triangle($z, 15, 25, 35),
-            'tinggi' => MembershipFunction::trapezoid($z, 30, 40, 50, 50),
-            default  => 0.0,
+        $definition = self::OUTPUT_MEMBERSHIP_FUNCTIONS['sets'][$category] ?? null;
+
+        if ($definition === null) {
+            return 0.0;
+        }
+
+        return match ($definition['type']) {
+            'triangle' => MembershipFunction::triangle($z, ...$definition['parameters']),
+            'trapezoid' => MembershipFunction::trapezoid($z, ...$definition['parameters']),
         };
     }
 
@@ -25,6 +51,7 @@ class MamdaniInference
     public static function infer(array $fuzzified): array
     {
         $rules = RuleBase::getRules();
+        $discountPressure = self::fuzzifyDiscountPressure($fuzzified);
 
         $aggregatedAlpha = [
             'rendah' => 0.0,
@@ -35,19 +62,18 @@ class MamdaniInference
         $activeRules = [];
 
         foreach ($rules as $index => $rule) {
-            $muStok        = $fuzzified['stok'][$rule['stok']] ?? 0.0;
-            $muPenyimpanan = $fuzzified['penyimpanan'][$rule['penyimpanan']] ?? 0.0;
-            $muPenjualan   = $fuzzified['penjualan'][$rule['penjualan']] ?? 0.0;
+            $muStok = $fuzzified['stok'][$rule['stok']] ?? 0.0;
+            $muTekananDiskon = $discountPressure[$rule['tekanan_diskon']];
 
             // Operator MIN untuk implikasi
-            $alpha = min($muStok, $muPenyimpanan, $muPenjualan);
+            $alpha = min($muStok, $muTekananDiskon);
 
             if ($alpha > 0) {
                 $activeRules[] = [
                     'rule_number' => $index + 1,
-                    'condition'   => "IF stok {$rule['stok']} AND penyimpanan {$rule['penyimpanan']} AND penjualan {$rule['penjualan']}",
-                    'output'      => $rule['diskon'],
-                    'alpha'       => round($alpha, 4),
+                    'condition' => "IF stok {$rule['stok']} AND tekanan diskon {$rule['tekanan_diskon']}",
+                    'output' => $rule['diskon'],
+                    'alpha' => round($alpha, 4),
                 ];
 
                 // Operator MAX untuk agregasi himpunan output yang sama
@@ -60,7 +86,31 @@ class MamdaniInference
 
         return [
             'aggregated_alpha' => $aggregatedAlpha,
-            'active_rules'     => $activeRules,
+            'active_rules' => $activeRules,
+            'discount_pressure' => $discountPressure,
+            'rule_count' => count($rules),
+        ];
+    }
+
+    /**
+     * @param  array<string, array<string, float>>  $fuzzified
+     * @return array{rendah: float, sedang: float, tinggi: float}
+     */
+    private static function fuzzifyDiscountPressure(array $fuzzified): array
+    {
+        return [
+            'rendah' => min(
+                $fuzzified['penyimpanan']['baru'],
+                $fuzzified['penjualan']['tinggi'],
+            ),
+            'sedang' => max(
+                $fuzzified['penyimpanan']['sedang'],
+                $fuzzified['penjualan']['sedang'],
+            ),
+            'tinggi' => max(
+                $fuzzified['penyimpanan']['lama'],
+                $fuzzified['penjualan']['rendah'],
+            ),
         ];
     }
 
@@ -69,11 +119,10 @@ class MamdaniInference
      */
     public static function defuzzifyCentroid(array $aggregatedAlpha, int $samples = 100): float
     {
-        $minDomain = 0.0;
-        $maxDomain = 50.0;
-        $step      = ($maxDomain - $minDomain) / $samples;
+        [$minDomain, $maxDomain] = self::OUTPUT_MEMBERSHIP_FUNCTIONS['domain'];
+        $step = ($maxDomain - $minDomain) / $samples;
 
-        $numerator   = 0.0;
+        $numerator = 0.0;
         $denominator = 0.0;
 
         for ($i = 0; $i <= $samples; $i++) {
@@ -84,9 +133,10 @@ class MamdaniInference
             $muTinggi = min($aggregatedAlpha['tinggi'], self::getDiscountMembership($z, 'tinggi'));
 
             $muCombined = max($muRendah, $muSedang, $muTinggi);
+            $integrationWeight = ($i === 0 || $i === $samples) ? 0.5 : 1.0;
 
-            $numerator   += $z * $muCombined;
-            $denominator += $muCombined;
+            $numerator += $integrationWeight * $z * $muCombined;
+            $denominator += $integrationWeight * $muCombined;
         }
 
         if ($denominator == 0.0) {
@@ -103,9 +153,9 @@ class MamdaniInference
     public static function calculateDiscount(float $stock, float $storageDays, float $sales): array
     {
         // Amankan input agar selalu berada dalam batas domain Anggota 1
-        $clampedStock   = max(0.0, min(100.0, $stock));
+        $clampedStock = max(0.0, min(100.0, $stock));
         $clampedStorage = max(0.0, min(180.0, $storageDays));
-        $clampedSales   = max(0.0, min(100.0, $sales));
+        $clampedSales = max(0.0, min(100.0, $sales));
 
         // 1. Fuzzifikasi (Modul Anggota 1)
         $fuzzified = Fuzzification::fuzzify($clampedStock, $clampedStorage, $clampedSales);
@@ -120,15 +170,18 @@ class MamdaniInference
         $category = match (true) {
             $discountPercentage >= 30.0 => 'Diskon Tinggi',
             $discountPercentage >= 15.0 => 'Diskon Sedang',
-            default                     => 'Diskon Rendah',
+            default => 'Diskon Rendah',
         };
 
         return [
-            'fuzzification'    => $fuzzified,
+            'fuzzification' => $fuzzified,
+            'discount_pressure' => $inferenceResult['discount_pressure'],
             'aggregated_alpha' => $inferenceResult['aggregated_alpha'],
-            'active_rules'     => $inferenceResult['active_rules'],
-            'discount'         => $discountPercentage,
-            'category'         => $category,
+            'active_rules' => $inferenceResult['active_rules'],
+            'rule_count' => $inferenceResult['rule_count'],
+            'discount' => $discountPercentage,
+            'category' => $category,
+            'membership_functions' => self::getMembershipFunctions(),
         ];
     }
 }

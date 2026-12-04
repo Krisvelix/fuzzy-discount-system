@@ -12,6 +12,8 @@ Anggota 1: Membership Function dan Fuzzification.
 
 ## 3. Variabel Input dan Himpunan Fuzzy
 
+Parameter di bawah berasal dari definisi tunggal `Fuzzification::getMembershipFunctions()`. Definisi yang sama dipakai untuk menghitung nilai &mu; dan dikirim ke antarmuka untuk menggambar kurva input, sehingga visualisasi tidak memiliki parameter terpisah.
+
 ### A. Stok
 
 Domain: 0–100

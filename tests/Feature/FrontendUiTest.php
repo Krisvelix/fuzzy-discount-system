@@ -11,7 +11,11 @@ test('dashboard page renders successfully with fuzzy simulation form', function 
 
     $response->assertOk()
         ->assertSee('Dashboard &amp; Simulasi Diskon', false)
-        ->assertSee('Simulasi Cepat Fuzzy Mamdani');
+        ->assertSee('Simulasi Cepat Fuzzy Mamdani')
+        ->assertSee('Grafik Fungsi Keanggotaan Input')
+        ->assertSee('Fuzzifikasi Turunan: Tekanan Diskon')
+        ->assertSee('Fired Rules')
+        ->assertSee('membershipFunctionPath');
 });
 
 test('product management page renders successfully', function () {
@@ -59,12 +63,22 @@ test('fuzzy simulation endpoint returns full mamdani breakdown', function () {
             'data' => [
                 'input' => ['stock', 'storage_duration', 'monthly_sales'],
                 'fuzzification' => ['stok', 'penyimpanan', 'penjualan'],
+                'discount_pressure' => ['rendah', 'sedang', 'tinggi'],
                 'aggregated_alpha' => ['rendah', 'sedang', 'tinggi'],
                 'active_rules',
+                'rule_count',
                 'discount',
                 'category',
+                'membership_functions' => [
+                    'inputs' => ['stok', 'penyimpanan', 'penjualan'],
+                    'output' => ['domain', 'sets'],
+                ],
             ],
-        ]);
+        ])
+        ->assertJsonPath('data.rule_count', 9)
+        ->assertJsonPath('data.discount_pressure.tinggi', 1)
+        ->assertJsonPath('data.membership_functions.inputs.stok.sets.sedikit.parameters.2', 20)
+        ->assertJsonPath('data.membership_functions.output.sets.sedang.parameters.1', 25);
 });
 
 test('fuzzy simulation endpoint rejects out-of-domain values', function () {

@@ -196,7 +196,7 @@
                 FuzzyDiscount &mdash; Sistem Rekomendasi Diskon Produk Berbasis Logika Fuzzy Mamdani
             </p>
             <p>
-                27 Aturan IF-THEN &bull; Implikasi MIN &bull; Agregasi MAX &bull; Defuzzifikasi Centroid (0%–50%)
+                9 Aturan IF-THEN &bull; Implikasi MIN &bull; Agregasi MAX &bull; Defuzzifikasi Centroid (0%–50%)
             </p>
         </div>
     </footer>
@@ -331,9 +331,11 @@
                 return `${(num * 100).toFixed(1)}%`;
             },
 
-            discountPercentOfMax(val) {
-                const num = Math.max(0, Math.min(50, Number(val ?? 0)));
-                return `${((num / 50) * 100).toFixed(1)}%`;
+            discountPercentOfMax(val, domain) {
+                const min = Number(domain?.[0] ?? 0);
+                const max = Number(domain?.[1] ?? 50);
+                const num = Math.max(min, Math.min(max, Number(val ?? min)));
+                return `${(((num - min) / (max - min)) * 100).toFixed(1)}%`;
             },
 
             categoryBadgeClass(category) {
@@ -376,7 +378,6 @@
                 return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200';
             },
 
-            // Exact membership functions matching App\Services\Fuzzy\MamdaniInference::getDiscountMembership()
             trapezoid(x, a, b, c, d) {
                 if (x <= a) return a === b ? 1 : 0;
                 if (x >= d) return c === d ? 1 : 0;
@@ -393,46 +394,130 @@
                 return (c - x) / (c - b);
             },
 
-            discountMu(z, category) {
-                if (category === 'rendah') return this.trapezoid(z, 0, 0, 10, 20);
-                if (category === 'sedang') return this.triangle(z, 15, 25, 35);
-                if (category === 'tinggi') return this.trapezoid(z, 30, 40, 50, 50);
+            membershipValue(value, definition) {
+                if (!definition || !Array.isArray(definition.parameters)) return 0;
+                const parameters = definition.parameters.map(Number);
+
+                if (definition.type === 'triangle') return this.triangle(Number(value), ...parameters);
+                if (definition.type === 'trapezoid') return this.trapezoid(Number(value), ...parameters);
                 return 0;
             },
 
-            // Build SVG polygon path for clipped Mamdani aggregated output area (Domain 0..50, ViewBox 360x120)
-            buildAggregatedAreaPath(aggregatedAlpha) {
-                if (!aggregatedAlpha) return '';
-                const alphaR = Number(aggregatedAlpha.rendah ?? 0);
-                const alphaS = Number(aggregatedAlpha.sedang ?? 0);
-                const alphaT = Number(aggregatedAlpha.tinggi ?? 0);
+            membershipFunctionPath(definition, domain) {
+                if (!definition || !Array.isArray(domain) || !Array.isArray(definition.parameters)) return '';
+                const parameters = definition.parameters.map(Number);
+                let points = [];
+                if (definition.type === 'triangle') {
+                    points = [[parameters[0], 0], [parameters[1], 1], [parameters[2], 0]];
+                } else if (definition.type === 'trapezoid') {
+                    const [a, b, c, d] = parameters;
+                    points = a === b
+                        ? [[a, 1], [c, 1], [d, 0]]
+                        : c === d
+                            ? [[a, 0], [b, 1], [d, 1]]
+                            : [[a, 0], [b, 1], [c, 1], [d, 0]];
+                }
 
-                const padL = 26;
+                if (points.length === 0) return '';
+
+                const [min, max] = domain.map(Number);
+                const padL = 32;
                 const padR = 14;
                 const padT = 12;
-                const padB = 22;
+                const padB = 30;
                 const width = 360 - padL - padR;
                 const height = 120 - padT - padB;
+                const toX = (value) => padL + ((value - min) / (max - min)) * width;
+                const toY = (value) => padT + (1 - value) * height;
 
-                const toX = (z) => padL + (z / 50) * width;
-                const toY = (mu) => padT + (1 - mu) * height;
+                return points
+                    .map(([value, membership], index) => `${index === 0 ? 'M' : 'L'} ${toX(value).toFixed(1)} ${toY(membership).toFixed(1)}`)
+                    .join(' ');
+            },
 
-                const points = [`M ${toX(0).toFixed(1)} ${toY(0).toFixed(1)}`];
+            membershipCurveColor(setName) {
+                return {
+                    sedikit: '#6366f1',
+                    baru: '#8b5cf6',
+                    rendah: '#10b981',
+                    sedang: '#f59e0b',
+                    banyak: '#06b6d4',
+                    lama: '#f97316',
+                    tinggi: '#f43f5e',
+                }[setName] || '#64748b';
+            },
+
+            membershipX(value, domain) {
+                if (!Array.isArray(domain)) return 32;
+                const [min, max] = domain.map(Number);
+                const num = Math.max(min, Math.min(max, Number(value ?? min)));
+                return (32 + ((num - min) / (max - min)) * (360 - 32 - 14)).toFixed(1);
+            },
+
+            membershipY(value) {
+                const num = Math.max(0, Math.min(1, Number(value ?? 0)));
+                return (12 + (1 - num) * (120 - 12 - 30)).toFixed(1);
+            },
+
+            inputMembershipMarkup(variable, value, memberships) {
+                if (!variable?.sets) return '';
+
+                const curves = Object.entries(variable.sets).map(([name, definition]) => (
+                    `<path d="${this.membershipFunctionPath(definition, variable.domain)}" fill="none" stroke="${this.membershipCurveColor(name)}" stroke-width="2" />`
+                )).join('');
+                const x = this.membershipX(value, variable.domain);
+                const marker = `<line x1="${x}" y1="8" x2="${x}" y2="94" stroke="#0f172a" stroke-width="1.5" stroke-dasharray="4 3" />`;
+                const points = Object.entries(variable.sets).map(([name]) => (
+                    `<circle cx="${x}" cy="${this.membershipY(memberships?.[name])}" r="3" fill="${this.membershipCurveColor(name)}" stroke="white" stroke-width="1" />`
+                )).join('');
+
+                return `${curves}${marker}${points}`;
+            },
+
+            outputMembershipMarkup(output) {
+                if (!output?.sets) return '';
+
+                return Object.entries(output.sets).map(([name, definition]) => (
+                    `<path d="${this.membershipFunctionPath(definition, output.domain)}" fill="none" stroke="${this.membershipCurveColor(name)}" stroke-width="1.5" stroke-opacity="0.65" />`
+                )).join('');
+            },
+
+            discountMu(z, category, membershipFunctions) {
+                const definition = membershipFunctions?.output?.sets?.[category];
+                return this.membershipValue(z, definition);
+            },
+
+            buildAggregatedAreaPath(aggregatedAlpha, membershipFunctions) {
+                const output = membershipFunctions?.output;
+                const domain = output?.domain;
+                if (!aggregatedAlpha || !output || !Array.isArray(domain)) return '';
+
+                const [min, max] = domain.map(Number);
+                const setNames = Object.keys(output.sets || {});
+
+                const padL = 32;
+                const padR = 14;
+                const padT = 12;
+                const padB = 30;
+                const width = 360 - padL - padR;
+                const height = 120 - padT - padB;
+                const toX = (value) => padL + ((value - min) / (max - min)) * width;
+                const toY = (value) => padT + (1 - value) * height;
+                const points = [`M ${toX(min).toFixed(1)} ${toY(0).toFixed(1)}`];
                 for (let i = 0; i <= 100; i++) {
-                    const z = i * 0.5;
-                    const muR = Math.min(alphaR, this.discountMu(z, 'rendah'));
-                    const muS = Math.min(alphaS, this.discountMu(z, 'sedang'));
-                    const muT = Math.min(alphaT, this.discountMu(z, 'tinggi'));
-                    const combined = Math.max(muR, muS, muT);
+                    const z = min + ((max - min) * i) / 100;
+                    const combined = setNames.reduce((maximum, name) => {
+                        const alpha = Number(aggregatedAlpha[name] ?? 0);
+                        return Math.max(maximum, Math.min(alpha, this.discountMu(z, name, membershipFunctions)));
+                    }, 0);
                     points.push(`L ${toX(z).toFixed(1)} ${toY(combined).toFixed(1)}`);
                 }
-                points.push(`L ${toX(50).toFixed(1)} ${toY(0).toFixed(1)} Z`);
+                points.push(`L ${toX(max).toFixed(1)} ${toY(0).toFixed(1)} Z`);
                 return points.join(' ');
             },
 
-            centroidX(discount) {
-                const z = Math.max(0, Math.min(50, Number(discount ?? 0)));
-                return (26 + (z / 50) * (360 - 26 - 14)).toFixed(1);
+            centroidX(discount, membershipFunctions) {
+                return this.membershipX(discount, membershipFunctions?.output?.domain);
             },
 
             formatDateTime(isoString) {
