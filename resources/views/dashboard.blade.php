@@ -79,7 +79,7 @@
         {{-- Left: Quick Simulation Form --}}
         <div class="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-card space-y-5">
             <div class="border-b border-slate-100 pb-4">
-                <h2 class="text-base font-bold text-slate-900">Simulasi Cepat Fuzzy Mamdani</h2>
+                <h2 class="text-base font-bold text-slate-900">Input Crisp: Simulasi Cepat Fuzzy Mamdani</h2>
                 <p class="mt-0.5 text-xs text-slate-500">
                     Masukkan nilai parameter produk atau pilih produk tersimpan untuk menghitung rekomendasi diskon.
                 </p>
